@@ -2,9 +2,11 @@
 
 pub mod anthropic;
 pub mod gemini;
+pub mod mcp;
 
 pub use anthropic::AnthropicParser;
 pub use gemini::GeminiParser;
+pub use mcp::McpParser;
 
 use crate::cassette::{Provider, RecordedRequest, RecordedResponse, SemanticStep};
 
