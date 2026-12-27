@@ -42,19 +42,14 @@ impl fmt::Display for Provider {
 }
 
 /// Recorded HTTP body, stored as JSON, text, or base64-encoded bytes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum BodyPayload {
+    #[default]
     Empty,
     Json(Value),
     Text(String),
     Base64(String),
-}
-
-impl Default for BodyPayload {
-    fn default() -> Self {
-        Self::Empty
-    }
 }
 
 impl BodyPayload {
