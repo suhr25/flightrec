@@ -1,5 +1,9 @@
 //! Protocol parser trait and registry for classifying recorded interactions.
 
+pub mod openai;
+
+pub use openai::OpenAiParser;
+
 use crate::cassette::{Provider, RecordedRequest, RecordedResponse, SemanticStep};
 
 /// Classifies a recorded request and extracts a [`SemanticStep`] when possible.
@@ -29,6 +33,13 @@ impl ParserRegistry {
         Self {
             parsers: Vec::new(),
         }
+    }
+
+    /// Registry populated with the built-in protocol parsers.
+    pub fn with_defaults() -> Self {
+        let mut registry = Self::new();
+        registry.register(Box::new(OpenAiParser));
+        registry
     }
 
     /// Append `parser`. Earlier parsers take precedence.
@@ -185,5 +196,37 @@ mod tests {
         let (provider, semantic) = registry.parse(&request("/v1/messages"), &response());
         assert_eq!(provider, Provider::Unknown);
         assert!(semantic.is_none());
+    }
+
+    #[test]
+    fn with_defaults_registers_openai_parser() {
+        let registry = ParserRegistry::with_defaults();
+        let req = RecordedRequest {
+            method: "POST".into(),
+            url: "https://api.openai.com/v1/chat/completions".into(),
+            path: "/v1/chat/completions".into(),
+            headers: BTreeMap::new(),
+            body: BodyPayload::Json(serde_json::json!({
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "hello"}]
+            })),
+        };
+        let res = RecordedResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: BodyPayload::Json(serde_json::json!({
+                "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]
+            })),
+            sse_events: None,
+        };
+        let (provider, semantic) = registry.parse(&req, &res);
+        assert_eq!(provider, Provider::OpenAi);
+        match semantic {
+            Some(SemanticStep::LlmCall(step)) => {
+                assert_eq!(step.model, "gpt-4o");
+                assert_eq!(step.output_text.as_deref(), Some("hi"));
+            }
+            other => panic!("expected LLM step, got {other:?}"),
+        }
     }
 }
