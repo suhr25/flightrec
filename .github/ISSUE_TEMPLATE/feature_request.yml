@@ -1,0 +1,67 @@
+name: Feature request
+description: Suggest an improvement to recording, replay, redaction, or the CLI
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement to flightrec.
+
+        Describe the problem you want solved and how the change would fit recording, replay, or redaction. Do not include secrets or live credentials.
+
+  - type: dropdown
+    id: crate
+    attributes:
+      label: Related crate
+      description: Which part of the workspace would this change affect?
+      options:
+        - flightrec-core
+        - flightrec-proxy
+        - flightrec-cli
+        - Workspace / CI / docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is missing or hard to do today? Who is affected?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should flightrec behave? Include CLI flags, cassette fields, or proxy behavior if you have a design in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches you tried or considered, including workarounds.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links, sanitized examples, or constraints that would help evaluate the request.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: This request does not disclose a security vulnerability.
+          required: true

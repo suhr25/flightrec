@@ -1,0 +1,111 @@
+name: Bug report
+description: Report a problem with flightrec recording, replay, redaction, or the CLI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug.
+
+        **Do not file security vulnerabilities here.** Follow [SECURITY.md](https://github.com/suhr25/flightrec/blob/main/SECURITY.md) and report them privately.
+
+        Redact tokens, cookies, API keys, and personal data from logs, headers, and cassettes before you paste them.
+
+  - type: dropdown
+    id: crate
+    attributes:
+      label: Affected crate
+      description: Which part of the workspace is involved?
+      options:
+        - flightrec-core
+        - flightrec-proxy
+        - flightrec-cli
+        - Workspace / CI / docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and why you believe it is incorrect behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Provide a minimal sequence that triggers the bug. Include commands, config, and sanitized request or cassette snippets when relevant.
+      placeholder: |
+        1. Run `flightrec ...`
+        2. Send a request to ...
+        3. Observe ...
+      render: bash
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect flightrec to do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include sanitized error output if you have it.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: flightrec version or commit
+      description: Crate version from `Cargo.toml`, or a git commit SHA.
+      placeholder: 0.1.0 or abc1234
+    validations:
+      required: true
+
+  - type: input
+    id: rustc
+    attributes:
+      label: Rust version
+      description: Output of `rustc --version`.
+      placeholder: rustc 1.75.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04, macOS 15, Windows 11
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and extra context
+      description: Optional logs, config, or cassette excerpts. Redact secrets first.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: This report does not describe a security vulnerability.
+          required: true
+        - label: I redacted secrets, tokens, cookies, and personal data from this report.
+          required: true
