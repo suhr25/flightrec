@@ -6,6 +6,7 @@
 
 pub mod cassette;
 pub mod error;
+pub mod matcher;
 pub mod parsers;
 pub mod pricing;
 pub mod redact;
@@ -16,6 +17,9 @@ pub use cassette::{
     CASSETTE_SCHEMA_VERSION,
 };
 pub use error::{FlightrecError, Result};
+pub use matcher::{
+    IncomingRequest, MatchMode, MatchResult, ReplayMatcher, DEFAULT_FUZZY_THRESHOLD,
+};
 pub use parsers::{ParserRegistry, ProtocolParser};
 
 /// Returns the crate version declared in `Cargo.toml`.
@@ -61,5 +65,26 @@ mod tests {
         let (provider, semantic) = registry.parse(&request, &response);
         assert_eq!(provider, Provider::Unknown);
         assert!(semantic.is_none());
+    }
+
+    #[test]
+    fn reexports_matcher_types() {
+        assert_eq!(MatchMode::default(), MatchMode::Fuzzy);
+        let matcher = ReplayMatcher::new(Vec::new(), MatchMode::Sequential);
+        assert_eq!(matcher.remaining(), 0);
+        assert_eq!(DEFAULT_FUZZY_THRESHOLD, 0.5);
+        let _ = IncomingRequest::new(
+            "GET",
+            "/health",
+            None,
+            Default::default(),
+            BodyPayload::Empty,
+        );
+        let _ = MatchResult {
+            interaction_index: 0,
+            score: 1.0,
+            mode: MatchMode::Strict,
+            reason: "ok".into(),
+        };
     }
 }
