@@ -5,6 +5,7 @@
 #![allow(clippy::result_large_err)]
 
 mod commands;
+mod runner;
 
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
@@ -14,6 +15,7 @@ use flightrec_core::format::OutputFormat;
 
 use commands::diff::DiffArgs;
 use commands::inspect::InspectArgs;
+use commands::record::RecordArgs;
 
 /// Successful command completion.
 pub const EXIT_SUCCESS: u8 = 0;
@@ -48,6 +50,8 @@ enum Commands {
     Inspect(InspectArgs),
     /// Compare two cassettes and apply CI regression gates.
     Diff(DiffArgs),
+    /// Record live LLM and MCP traffic into a cassette.
+    Record(RecordArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -92,6 +96,7 @@ fn run(cli: Cli) -> flightrec_core::Result<u8> {
             let format = args.format;
             commands::diff::run(args, cli.color.enabled(format), cli.verbose)
         }
+        Commands::Record(args) => commands::record::run(args),
     }
 }
 

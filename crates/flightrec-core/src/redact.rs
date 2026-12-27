@@ -177,6 +177,19 @@ impl Default for Redactor {
 }
 
 impl Redactor {
+    /// Build a redactor that leaves headers, URLs, and bodies unchanged.
+    pub fn disabled() -> Self {
+        Self {
+            sensitive_headers: HashSet::new(),
+            query_params: HashSet::new(),
+            json_keys: HashSet::new(),
+            secrets: Vec::new(),
+            patterns: Vec::new(),
+            bearer_pattern: None,
+            query_pattern: None,
+        }
+    }
+
     /// Build a redactor from the given configuration.
     pub fn new(config: RedactionConfig) -> Self {
         let mut sensitive_headers = DEFAULT_HEADERS
@@ -735,5 +748,20 @@ mod tests {
         config.add_labeled_secret("", "EMPTY");
         let redactor = Redactor::new(config);
         assert_eq!(redactor.redact_str("keep this text"), "keep this text");
+    }
+
+    #[test]
+    fn disabled_redactor_leaves_secrets_unchanged() {
+        let redactor = Redactor::disabled();
+        let secret = fixture("sk-", "abcdefghijklmnopqrstuvwxyz1234");
+        let mut headers =
+            HashMap::from([("Authorization".to_string(), format!("Bearer {secret}"))]);
+        redactor.redact_headers(&mut headers);
+        assert_eq!(
+            headers.get("Authorization").map(String::as_str),
+            Some(format!("Bearer {secret}").as_str())
+        );
+        assert_eq!(redactor.redact_str(&secret), secret);
+        assert!(!redactor.is_sensitive_header("authorization"));
     }
 }
