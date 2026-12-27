@@ -1,7 +1,9 @@
 //! Protocol parser trait and registry for classifying recorded interactions.
 
+pub mod anthropic;
 pub mod gemini;
 
+pub use anthropic::AnthropicParser;
 pub use gemini::GeminiParser;
 
 use crate::cassette::{Provider, RecordedRequest, RecordedResponse, SemanticStep};
