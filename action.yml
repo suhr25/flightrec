@@ -1,0 +1,173 @@
+name: flightrec diff
+description: Compare two flightrec cassettes and apply CI regression gates.
+author: suhr25
+
+branding:
+  icon: activity
+  color: blue
+
+inputs:
+  baseline:
+    description: Path to the baseline cassette JSON file.
+    required: true
+  candidate:
+    description: Path to the candidate cassette JSON file.
+    required: true
+  format:
+    description: Diff report format. One of terminal, markdown, or json.
+    required: false
+    default: markdown
+  output:
+    description: Path to write the rendered diff report.
+    required: false
+    default: flightrec-diff.md
+  max-cost-delta-pct:
+    description: Maximum allowed percentage cost increase.
+    required: false
+    default: ""
+  max-cost-usd:
+    description: Maximum allowed candidate total cost in USD.
+    required: false
+    default: ""
+  max-steps:
+    description: Maximum allowed candidate step count.
+    required: false
+    default: ""
+  max-latency-delta-pct:
+    description: Maximum allowed percentage latency increase.
+    required: false
+    default: ""
+  fail-on-tool-drift:
+    description: Fail if the tool call sequence diverges.
+    required: false
+    default: "false"
+  fail-on-model-change:
+    description: Fail if any step changed model.
+    required: false
+    default: "false"
+  fail-on-new-errors:
+    description: Fail if the candidate introduces new HTTP 4xx/5xx errors.
+    required: false
+    default: "false"
+  strict:
+    description: Enable fail-on-tool-drift, fail-on-model-change, and fail-on-new-errors.
+    required: false
+    default: "false"
+
+outputs:
+  report-path:
+    description: Path of the written diff report.
+    value: ${{ steps.diff.outputs.report-path }}
+  passed:
+    description: Whether every enabled regression gate passed.
+    value: ${{ steps.diff.outputs.passed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install flightrec
+      id: install
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+
+        if command -v flightrec >/dev/null 2>&1; then
+          echo "using flightrec from PATH: $(command -v flightrec)"
+          exit 0
+        fi
+
+        if ! command -v cargo >/dev/null 2>&1; then
+          echo "error: flightrec is not on PATH and cargo is not available to build it" >&2
+          exit 2
+        fi
+
+        manifest="${ACTION_PATH}/crates/flightrec-cli/Cargo.toml"
+        if [ ! -f "${manifest}" ]; then
+          echo "error: flightrec CLI sources were not found at ${manifest}" >&2
+          exit 2
+        fi
+
+        cargo install --locked --path "${ACTION_PATH}/crates/flightrec-cli"
+        export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:${PATH}"
+        if ! command -v flightrec >/dev/null 2>&1; then
+          echo "error: flightrec was built but is not on PATH" >&2
+          exit 2
+        fi
+
+    - name: Run flightrec diff
+      id: diff
+      shell: bash
+      env:
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_CANDIDATE: ${{ inputs.candidate }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_MAX_COST_DELTA_PCT: ${{ inputs.max-cost-delta-pct }}
+        INPUT_MAX_COST_USD: ${{ inputs.max-cost-usd }}
+        INPUT_MAX_STEPS: ${{ inputs.max-steps }}
+        INPUT_MAX_LATENCY_DELTA_PCT: ${{ inputs.max-latency-delta-pct }}
+        INPUT_FAIL_ON_TOOL_DRIFT: ${{ inputs.fail-on-tool-drift }}
+        INPUT_FAIL_ON_MODEL_CHANGE: ${{ inputs.fail-on-model-change }}
+        INPUT_FAIL_ON_NEW_ERRORS: ${{ inputs.fail-on-new-errors }}
+        INPUT_STRICT: ${{ inputs.strict }}
+      run: |
+        set -euo pipefail
+
+        export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:${PATH}"
+
+        is_true() {
+          case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+            1|true|yes|on) return 0 ;;
+            *) return 1 ;;
+          esac
+        }
+
+        args=(diff "${INPUT_BASELINE}" "${INPUT_CANDIDATE}" --format "${INPUT_FORMAT}" --output "${INPUT_OUTPUT}" --color never)
+
+        if [ -n "${INPUT_MAX_COST_DELTA_PCT}" ]; then
+          args+=(--max-cost-delta-pct "${INPUT_MAX_COST_DELTA_PCT}")
+        fi
+        if [ -n "${INPUT_MAX_COST_USD}" ]; then
+          args+=(--max-cost-usd "${INPUT_MAX_COST_USD}")
+        fi
+        if [ -n "${INPUT_MAX_STEPS}" ]; then
+          args+=(--max-steps "${INPUT_MAX_STEPS}")
+        fi
+        if [ -n "${INPUT_MAX_LATENCY_DELTA_PCT}" ]; then
+          args+=(--max-latency-delta-pct "${INPUT_MAX_LATENCY_DELTA_PCT}")
+        fi
+        if is_true "${INPUT_FAIL_ON_TOOL_DRIFT}"; then
+          args+=(--fail-on-tool-drift)
+        fi
+        if is_true "${INPUT_FAIL_ON_MODEL_CHANGE}"; then
+          args+=(--fail-on-model-change)
+        fi
+        if is_true "${INPUT_FAIL_ON_NEW_ERRORS}"; then
+          args+=(--fail-on-new-errors)
+        fi
+        if is_true "${INPUT_STRICT}"; then
+          args+=(--strict)
+        fi
+
+        output_dir="$(dirname "${INPUT_OUTPUT}")"
+        if [ -n "${output_dir}" ] && [ "${output_dir}" != "." ]; then
+          mkdir -p "${output_dir}"
+        fi
+
+        set +e
+        flightrec "${args[@]}"
+        status=$?
+        set -e
+
+        {
+          echo "report-path=${INPUT_OUTPUT}"
+          if [ "${status}" -eq 0 ]; then
+            echo "passed=true"
+          else
+            echo "passed=false"
+          fi
+        } >> "${GITHUB_OUTPUT}"
+
+        exit "${status}"
