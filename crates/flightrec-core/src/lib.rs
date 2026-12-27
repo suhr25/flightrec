@@ -5,6 +5,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod cassette;
+pub mod diff;
 pub mod error;
 pub mod matcher;
 pub mod parsers;
@@ -15,6 +16,10 @@ pub use cassette::{
     BodyPayload, Cassette, CassetteMetadata, CassetteSummary, Interaction, LlmStep, McpStep,
     Provider, RecordedRequest, RecordedResponse, SemanticStep, SseChunk, ToolCall,
     CASSETTE_SCHEMA_VERSION,
+};
+pub use diff::{
+    diff_cassettes, DiffThresholds, Regression, RegressionSeverity, StepChangeKind, StepDiff,
+    TrajectoryDiff,
 };
 pub use error::{FlightrecError, Result};
 pub use matcher::{
@@ -65,6 +70,16 @@ mod tests {
         let (provider, semantic) = registry.parse(&request, &response);
         assert_eq!(provider, Provider::Unknown);
         assert!(semantic.is_none());
+    }
+
+    #[test]
+    fn reexports_diff_types() {
+        let baseline = Cassette::new("baseline", vec!["flightrec".into()]);
+        let candidate = Cassette::new("candidate", vec!["flightrec".into()]);
+        let diff = diff_cassettes(&baseline, &candidate, &DiffThresholds::default());
+        assert!(diff.passed);
+        assert_eq!(diff.step_delta, 0);
+        assert!(diff.step_diffs.is_empty());
     }
 
     #[test]
