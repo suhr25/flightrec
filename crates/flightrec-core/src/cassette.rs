@@ -358,6 +358,13 @@ impl Cassette {
             fs::read_to_string(path).map_err(|source| FlightrecError::io_at(path, source))?;
         Self::from_json_str(&json)
     }
+
+    /// Load a cassette from a filesystem path.
+    ///
+    /// This is an alias for [`Cassette::load_from_path`].
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self> {
+        Self::load_from_path(path.as_ref())
+    }
 }
 
 fn schema_version_from_value(value: &Value) -> Result<u32> {
@@ -881,6 +888,8 @@ mod tests {
 
         let loaded = Cassette::load_from_path(&path).expect("load");
         assert_eq!(loaded, cassette);
+        let loaded_from_file = Cassette::load_from_file(&path).expect("load from file");
+        assert_eq!(loaded_from_file, cassette);
         assert_eq!(
             loaded.to_json_pretty().unwrap(),
             cassette.to_json_pretty().unwrap()

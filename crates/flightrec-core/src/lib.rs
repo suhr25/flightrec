@@ -23,7 +23,7 @@ pub use diff::{
     TrajectoryDiff,
 };
 pub use error::{FlightrecError, Result};
-pub use format::{format_cassette, format_diff, FormatOptions, OutputFormat};
+pub use format::{format_cassette, format_diff, format_step, FormatOptions, OutputFormat};
 pub use matcher::{
     IncomingRequest, MatchMode, MatchResult, ReplayMatcher, DEFAULT_FUZZY_THRESHOLD,
 };
@@ -91,6 +91,8 @@ mod tests {
         let cassette = Cassette::new("reexport", vec!["flightrec".into()]);
         let rendered = format_cassette(&cassette, OutputFormat::Json, &options).unwrap();
         assert!(rendered.contains("\"name\": \"reexport\""));
+        let step_err = format_step(&cassette, 0, OutputFormat::Json, &options).unwrap_err();
+        assert!(step_err.to_string().contains("out of range"));
         let diff = diff_cassettes(&cassette, &cassette, &DiffThresholds::default());
         let json = format_diff(&diff, OutputFormat::Json, &options).unwrap();
         assert!(json.contains("\"passed\": true"));
