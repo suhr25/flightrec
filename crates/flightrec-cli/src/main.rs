@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use flightrec_core::format::OutputFormat;
 
+use commands::diff::DiffArgs;
 use commands::inspect::InspectArgs;
 
 /// Successful command completion.
@@ -25,7 +26,7 @@ pub const EXIT_ERROR: u8 = 2;
 #[command(
     name = "flightrec",
     version,
-    about = "Record, inspect, and replay LLM and MCP traffic",
+    about = "Record, inspect, diff, and replay LLM and MCP traffic",
     arg_required_else_help = true
 )]
 struct Cli {
@@ -45,6 +46,8 @@ struct Cli {
 enum Commands {
     /// Inspect a recorded cassette.
     Inspect(InspectArgs),
+    /// Compare two cassettes and apply CI regression gates.
+    Diff(DiffArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -84,6 +87,10 @@ fn run(cli: Cli) -> flightrec_core::Result<u8> {
             let format = args.format;
             commands::inspect::run(args, cli.color.enabled(format), cli.verbose)?;
             Ok(EXIT_SUCCESS)
+        }
+        Commands::Diff(args) => {
+            let format = args.format;
+            commands::diff::run(args, cli.color.enabled(format), cli.verbose)
         }
     }
 }
