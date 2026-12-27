@@ -1,9 +1,13 @@
 //! Protocol parser trait and registry for classifying recorded interactions.
 
+pub mod anthropic;
 pub mod gemini;
+pub mod mcp;
 pub mod openai;
 
+pub use anthropic::AnthropicParser;
 pub use gemini::GeminiParser;
+pub use mcp::McpParser;
 pub use openai::OpenAiParser;
 
 use crate::cassette::{Provider, RecordedRequest, RecordedResponse, SemanticStep};
@@ -41,7 +45,9 @@ impl ParserRegistry {
     pub fn with_defaults() -> Self {
         let mut registry = Self::new();
         registry.register(Box::new(OpenAiParser));
+        registry.register(Box::new(AnthropicParser));
         registry.register(Box::new(GeminiParser));
+        registry.register(Box::new(McpParser));
         registry
     }
 
@@ -202,9 +208,10 @@ mod tests {
     }
 
     #[test]
-    fn with_defaults_registers_openai_parser() {
+    fn with_defaults_registers_all_builtin_parsers() {
         let registry = ParserRegistry::with_defaults();
-        let req = RecordedRequest {
+
+        let openai_req = RecordedRequest {
             method: "POST".into(),
             url: "https://api.openai.com/v1/chat/completions".into(),
             path: "/v1/chat/completions".into(),
@@ -214,7 +221,7 @@ mod tests {
                 "messages": [{"role": "user", "content": "hello"}]
             })),
         };
-        let res = RecordedResponse {
+        let openai_res = RecordedResponse {
             status: 200,
             headers: BTreeMap::new(),
             body: BodyPayload::Json(serde_json::json!({
@@ -222,7 +229,7 @@ mod tests {
             })),
             sse_events: None,
         };
-        let (provider, semantic) = registry.parse(&req, &res);
+        let (provider, semantic) = registry.parse(&openai_req, &openai_res);
         assert_eq!(provider, Provider::OpenAi);
         match semantic {
             Some(SemanticStep::LlmCall(step)) => {
@@ -230,6 +237,51 @@ mod tests {
                 assert_eq!(step.output_text.as_deref(), Some("hi"));
             }
             other => panic!("expected LLM step, got {other:?}"),
+        }
+
+        let anthropic_req = RecordedRequest {
+            method: "POST".into(),
+            url: "https://api.anthropic.com/v1/messages".into(),
+            path: "/v1/messages".into(),
+            headers: BTreeMap::new(),
+            body: BodyPayload::Json(serde_json::json!({
+                "model": "model-a",
+                "max_tokens": 16,
+                "messages": [{"role": "user", "content": "hello"}]
+            })),
+        };
+        let (provider, _) = registry.parse(&anthropic_req, &response());
+        assert_eq!(provider, Provider::Anthropic);
+
+        let gemini_req = RecordedRequest {
+            method: "POST".into(),
+            url: "https://generativelanguage.googleapis.com/v1beta/models/gemini:generateContent"
+                .into(),
+            path: "/v1beta/models/gemini:generateContent".into(),
+            headers: BTreeMap::new(),
+            body: BodyPayload::Json(serde_json::json!({
+                "contents": [{"role": "user", "parts": [{"text": "hello"}]}]
+            })),
+        };
+        let (provider, _) = registry.parse(&gemini_req, &response());
+        assert_eq!(provider, Provider::Gemini);
+
+        let mcp_req = RecordedRequest {
+            method: "POST".into(),
+            url: "https://example.test/mcp".into(),
+            path: "/mcp".into(),
+            headers: BTreeMap::new(),
+            body: BodyPayload::Json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list"
+            })),
+        };
+        let (provider, semantic) = registry.parse(&mcp_req, &response());
+        assert_eq!(provider, Provider::Mcp);
+        match semantic {
+            Some(SemanticStep::McpCall(step)) => assert_eq!(step.method, "tools/list"),
+            other => panic!("expected MCP step, got {other:?}"),
         }
     }
 }
