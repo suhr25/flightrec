@@ -1,8 +1,10 @@
 //! Protocol parser trait and registry for classifying recorded interactions.
 
+pub mod anthropic;
 pub mod gemini;
 pub mod mcp;
 
+pub use anthropic::AnthropicParser;
 pub use gemini::GeminiParser;
 pub use mcp::McpParser;
 
