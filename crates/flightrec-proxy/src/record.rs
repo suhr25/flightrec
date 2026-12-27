@@ -12,8 +12,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use bytes::Bytes;
-use chrono::Utc;
-use flightrec_core::cassette::{BodyPayload, SseChunk};
+use chrono::{DateTime, Utc};
+use flightrec_core::cassette::BodyPayload;
 use flightrec_core::pricing::PricingCatalog;
 use flightrec_core::redact::Redactor;
 use flightrec_core::{
@@ -27,6 +27,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::router::{UpstreamRouter, UPSTREAM_OVERRIDE_HEADER};
+use crate::sse::{passthrough_sse_response, reqwest_headers_indicate_sse, CapturedSse};
 
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
@@ -259,6 +260,42 @@ async fn forward_and_record(state: Arc<ProxyState>, request: Request<Body>) -> R
 
     let status = upstream.status();
     let response_headers = upstream.headers().clone();
+
+    if reqwest_headers_indicate_sse(&response_headers) {
+        let recorded_request = RecordedRequest {
+            method: method.to_string(),
+            url: resolved.url.clone(),
+            path: resolved.forwarded_path.clone(),
+            headers: header_map_to_btree(&incoming_headers),
+            body: BodyPayload::from_bytes(
+                &request_bytes,
+                header_value(&incoming_headers, "content-type").as_deref(),
+            ),
+        };
+        let recorded_headers = header_map_to_btree(&response_headers);
+        let state_for_record = state.clone();
+        let response = passthrough_sse_response(
+            status.as_u16(),
+            &response_headers,
+            upstream,
+            started,
+            is_hop_by_hop,
+            move |captured| async move {
+                record_sse_interaction(
+                    state_for_record,
+                    timestamp,
+                    started,
+                    recorded_request,
+                    status.as_u16(),
+                    recorded_headers,
+                    captured,
+                )
+                .await;
+            },
+        );
+        return Ok(response);
+    }
+
     let response_bytes = upstream.bytes().await.map_err(|err| {
         FlightrecError::invalid_config(format!("failed to read upstream response: {err}"))
     })?;
@@ -271,8 +308,6 @@ async fn forward_and_record(state: Arc<ProxyState>, request: Request<Body>) -> R
     let request_body = BodyPayload::from_bytes(&request_bytes, request_content_type.as_deref());
     let mut response_body =
         BodyPayload::from_bytes(&response_bytes, response_content_type.as_deref());
-    let sse_events =
-        parse_sse_if_needed(&response_bytes, response_content_type.as_deref(), started);
 
     if matches!(response_body, BodyPayload::Empty) && !response_bytes.is_empty() {
         response_body = BodyPayload::from_bytes(&response_bytes, None);
@@ -289,36 +324,92 @@ async fn forward_and_record(state: Arc<ProxyState>, request: Request<Body>) -> R
         status: status.as_u16(),
         headers: header_map_to_btree(&response_headers),
         body: response_body,
-        sse_events,
+        sse_events: None,
     };
 
-    let (provider, mut semantic) = state.parsers.parse(&recorded_request, &recorded_response);
-    estimate_semantic_cost(&state.pricing, &mut semantic);
-
-    let stored_request = redact_request(&state.redactor, recorded_request);
-    let stored_response = redact_response(&state.redactor, recorded_response);
-
-    {
-        let mut cassette = state.cassette.lock().await;
-        let index = cassette.interactions.len();
-        cassette.push_interaction(Interaction {
-            index,
-            id: Uuid::new_v4().to_string(),
-            timestamp,
-            offset_ms,
-            duration_ms,
-            provider,
-            request: stored_request,
-            response: stored_response,
-            semantic,
-        });
-    }
+    record_interaction(
+        &state,
+        timestamp,
+        offset_ms,
+        duration_ms,
+        recorded_request,
+        recorded_response,
+    )
+    .await;
 
     Ok(build_client_response(
         status,
         &response_headers,
         response_bytes,
     ))
+}
+
+async fn record_sse_interaction(
+    state: Arc<ProxyState>,
+    timestamp: DateTime<Utc>,
+    started: Instant,
+    recorded_request: RecordedRequest,
+    status: u16,
+    headers: BTreeMap<String, String>,
+    captured: CapturedSse,
+) {
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let offset_ms = state.started_at.elapsed().as_millis() as u64;
+    let response_content_type = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_str());
+    let mut response_body = BodyPayload::from_bytes(&captured.raw, response_content_type);
+    if matches!(response_body, BodyPayload::Empty) && !captured.raw.is_empty() {
+        response_body = BodyPayload::from_bytes(&captured.raw, None);
+    }
+
+    let recorded_response = RecordedResponse {
+        status,
+        headers,
+        body: response_body,
+        sse_events: Some(captured.chunks),
+    };
+
+    record_interaction(
+        &state,
+        timestamp,
+        offset_ms,
+        duration_ms,
+        recorded_request,
+        recorded_response,
+    )
+    .await;
+}
+
+async fn record_interaction(
+    state: &ProxyState,
+    timestamp: DateTime<Utc>,
+    offset_ms: u64,
+    duration_ms: u64,
+    recorded_request: RecordedRequest,
+    recorded_response: RecordedResponse,
+) {
+    let (provider, mut semantic) = state.parsers.parse(&recorded_request, &recorded_response);
+    estimate_semantic_cost(&state.pricing, &mut semantic);
+
+    let stored_request = redact_request(&state.redactor, recorded_request);
+    let stored_response = redact_response(&state.redactor, recorded_response);
+    let stored_semantic = semantic.map(|step| redact_semantic(&state.redactor, step));
+
+    let mut cassette = state.cassette.lock().await;
+    let index = cassette.interactions.len();
+    cassette.push_interaction(Interaction {
+        index,
+        id: Uuid::new_v4().to_string(),
+        timestamp,
+        offset_ms,
+        duration_ms,
+        provider,
+        request: stored_request,
+        response: stored_response,
+        semantic: stored_semantic,
+    });
 }
 
 fn estimate_semantic_cost(pricing: &PricingCatalog, semantic: &mut Option<SemanticStep>) {
@@ -346,6 +437,12 @@ fn redact_response(redactor: &Redactor, mut response: RecordedResponse) -> Recor
     if let Some(events) = response.sse_events.as_mut() {
         for event in events {
             event.data = redactor.redact_str(&event.data);
+            if let Some(name) = event.event.as_mut() {
+                *name = redactor.redact_str(name);
+            }
+            if let Some(id) = event.id.as_mut() {
+                *id = redactor.redact_str(id);
+            }
         }
     }
     response
@@ -358,6 +455,14 @@ fn redact_header_map(
     let mut hashmap: HashMap<String, String> = headers.into_iter().collect();
     redactor.redact_headers(&mut hashmap);
     hashmap.into_iter().collect()
+}
+
+fn redact_semantic(redactor: &Redactor, semantic: SemanticStep) -> SemanticStep {
+    let Ok(mut value) = serde_json::to_value(&semantic) else {
+        return semantic;
+    };
+    redactor.redact_json(&mut value);
+    serde_json::from_value(value).unwrap_or(semantic)
 }
 
 fn redact_body(redactor: &Redactor, body: BodyPayload) -> BodyPayload {
@@ -446,62 +551,4 @@ fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP_HEADERS
         .iter()
         .any(|header| name.eq_ignore_ascii_case(header))
-}
-
-fn parse_sse_if_needed(
-    bytes: &[u8],
-    content_type: Option<&str>,
-    started: Instant,
-) -> Option<Vec<SseChunk>> {
-    let content_type = content_type.unwrap_or("");
-    if !content_type
-        .split(';')
-        .next()
-        .unwrap_or(content_type)
-        .trim()
-        .eq_ignore_ascii_case("text/event-stream")
-    {
-        return None;
-    }
-    let text = std::str::from_utf8(bytes).ok()?;
-    Some(parse_sse_chunks(text, started))
-}
-
-fn parse_sse_chunks(text: &str, started: Instant) -> Vec<SseChunk> {
-    let mut chunks = Vec::new();
-    let mut event = None;
-    let mut data_lines: Vec<String> = Vec::new();
-    let mut id = None;
-
-    let flush = |chunks: &mut Vec<SseChunk>,
-                 event: &mut Option<String>,
-                 data_lines: &mut Vec<String>,
-                 id: &mut Option<String>| {
-        if event.is_none() && data_lines.is_empty() && id.is_none() {
-            return;
-        }
-        chunks.push(SseChunk {
-            offset_ms: started.elapsed().as_millis() as u64,
-            event: event.take(),
-            data: data_lines.join("\n"),
-            id: id.take(),
-        });
-        data_lines.clear();
-    };
-
-    for line in text.lines() {
-        if line.is_empty() {
-            flush(&mut chunks, &mut event, &mut data_lines, &mut id);
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("event:") {
-            event = Some(rest.trim_start().to_string());
-        } else if let Some(rest) = line.strip_prefix("data:") {
-            data_lines.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
-        } else if let Some(rest) = line.strip_prefix("id:") {
-            id = Some(rest.trim_start().to_string());
-        }
-    }
-    flush(&mut chunks, &mut event, &mut data_lines, &mut id);
-    chunks
 }
