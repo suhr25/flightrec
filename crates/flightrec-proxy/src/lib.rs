@@ -4,11 +4,15 @@
 // exceeds clippy's default size threshold for `Result`.
 #![allow(clippy::result_large_err)]
 
+mod fork;
 mod record;
+mod replay;
 mod router;
 mod sse;
 
+pub use fork::{ForkConfig, ForkHandle, ForkProxy, ForkResult};
 pub use record::{ProxyHandle, RecordConfig, RecordProxy};
+pub use replay::{ReplayConfig, ReplayHandle, ReplayProxy, ReplayReport, UnmatchedReplayRequest};
 pub use router::{
     ResolvedUpstream, UpstreamRoute, UpstreamRouter, DEFAULT_ANTHROPIC_UPSTREAM,
     DEFAULT_GEMINI_UPSTREAM, DEFAULT_OPENAI_UPSTREAM, UPSTREAM_OVERRIDE_HEADER,

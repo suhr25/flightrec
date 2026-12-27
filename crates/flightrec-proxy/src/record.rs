@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::router::{UpstreamRouter, UPSTREAM_OVERRIDE_HEADER};
 use crate::sse::{passthrough_sse_response, reqwest_headers_indicate_sse, CapturedSse};
 
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 const HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
@@ -412,7 +412,10 @@ async fn record_interaction(
     });
 }
 
-fn estimate_semantic_cost(pricing: &PricingCatalog, semantic: &mut Option<SemanticStep>) {
+pub(crate) fn estimate_semantic_cost(
+    pricing: &PricingCatalog,
+    semantic: &mut Option<SemanticStep>,
+) {
     let Some(SemanticStep::LlmCall(step)) = semantic else {
         return;
     };
@@ -424,14 +427,17 @@ fn estimate_semantic_cost(pricing: &PricingCatalog, semantic: &mut Option<Semant
     }
 }
 
-fn redact_request(redactor: &Redactor, mut request: RecordedRequest) -> RecordedRequest {
+pub(crate) fn redact_request(redactor: &Redactor, mut request: RecordedRequest) -> RecordedRequest {
     request.url = redactor.redact_url(&request.url);
     request.headers = redact_header_map(redactor, request.headers);
     request.body = redact_body(redactor, request.body);
     request
 }
 
-fn redact_response(redactor: &Redactor, mut response: RecordedResponse) -> RecordedResponse {
+pub(crate) fn redact_response(
+    redactor: &Redactor,
+    mut response: RecordedResponse,
+) -> RecordedResponse {
     response.headers = redact_header_map(redactor, response.headers);
     response.body = redact_body(redactor, response.body);
     if let Some(events) = response.sse_events.as_mut() {
@@ -457,7 +463,7 @@ fn redact_header_map(
     hashmap.into_iter().collect()
 }
 
-fn redact_semantic(redactor: &Redactor, semantic: SemanticStep) -> SemanticStep {
+pub(crate) fn redact_semantic(redactor: &Redactor, semantic: SemanticStep) -> SemanticStep {
     let Ok(mut value) = serde_json::to_value(&semantic) else {
         return semantic;
     };
@@ -477,7 +483,7 @@ fn redact_body(redactor: &Redactor, body: BodyPayload) -> BodyPayload {
     }
 }
 
-fn filter_request_headers(headers: &HeaderMap) -> reqwest::header::HeaderMap {
+pub(crate) fn filter_request_headers(headers: &HeaderMap) -> reqwest::header::HeaderMap {
     let mut forwarded = reqwest::header::HeaderMap::new();
     for (name, value) in headers {
         let key = name.as_str();
@@ -494,7 +500,7 @@ fn filter_request_headers(headers: &HeaderMap) -> reqwest::header::HeaderMap {
     forwarded
 }
 
-fn build_client_response(
+pub(crate) fn build_client_response(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
     body: Bytes,
@@ -523,7 +529,7 @@ fn error_response(status: StatusCode, message: &str) -> Response {
     (status, [("content-type", "application/json")], body).into_response()
 }
 
-fn header_map_to_btree(headers: &HeaderMap) -> BTreeMap<String, String> {
+pub(crate) fn header_map_to_btree(headers: &HeaderMap) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for (name, value) in headers {
         let Ok(value) = value.to_str() else {
@@ -539,7 +545,7 @@ fn header_map_to_btree(headers: &HeaderMap) -> BTreeMap<String, String> {
     map
 }
 
-fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .iter()
         .find(|(key, _)| key.as_str().eq_ignore_ascii_case(name))
@@ -547,7 +553,7 @@ fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn is_hop_by_hop(name: &str) -> bool {
+pub(crate) fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP_HEADERS
         .iter()
         .any(|header| name.eq_ignore_ascii_case(header))
