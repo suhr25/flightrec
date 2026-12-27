@@ -6,11 +6,16 @@
 
 mod record;
 mod router;
+mod sse;
 
 pub use record::{ProxyHandle, RecordConfig, RecordProxy};
 pub use router::{
     ResolvedUpstream, UpstreamRoute, UpstreamRouter, DEFAULT_ANTHROPIC_UPSTREAM,
     DEFAULT_GEMINI_UPSTREAM, DEFAULT_OPENAI_UPSTREAM, UPSTREAM_OVERRIDE_HEADER,
+};
+pub use sse::{
+    encode_sse_chunk, is_sse_content_type, replay_delay, sse_response_stream,
+    sse_response_stream_with_status, ReplayTimingMode,
 };
 
 /// Returns the core crate version used by the proxy.

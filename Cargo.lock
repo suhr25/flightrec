@@ -352,6 +352,7 @@ dependencies = [
  "bytes",
  "chrono",
  "flightrec-core",
+ "futures-util",
  "http",
  "reqwest",
  "serde_json",
