@@ -14,8 +14,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 use flightrec_core::format::OutputFormat;
 
 use commands::diff::DiffArgs;
+use commands::fork::ForkArgs;
 use commands::inspect::InspectArgs;
 use commands::record::RecordArgs;
+use commands::replay::ReplayArgs;
 
 /// Successful command completion.
 pub const EXIT_SUCCESS: u8 = 0;
@@ -52,6 +54,10 @@ enum Commands {
     Diff(DiffArgs),
     /// Record live LLM and MCP traffic into a cassette.
     Record(RecordArgs),
+    /// Replay a recorded cassette offline.
+    Replay(ReplayArgs),
+    /// Replay a cassette prefix, then record live traffic.
+    Fork(ForkArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -97,6 +103,8 @@ fn run(cli: Cli) -> flightrec_core::Result<u8> {
             commands::diff::run(args, cli.color.enabled(format), cli.verbose)
         }
         Commands::Record(args) => commands::record::run(args),
+        Commands::Replay(args) => commands::replay::run(args),
+        Commands::Fork(args) => commands::fork::run(args),
     }
 }
 

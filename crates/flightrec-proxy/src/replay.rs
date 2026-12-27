@@ -198,7 +198,8 @@ async fn replay_handler(State(state): State<Arc<ReplayState>>, request: Request<
 
 async fn replay_request(state: &ReplayState, request: Request<Body>) -> Result<Response> {
     let incoming = incoming_from_http(request).await?;
-    match match_and_take(state, &incoming).await {
+    let matched_incoming = rewrite_proxy_prefix(&incoming);
+    match match_and_take(state, &matched_incoming).await {
         Ok((index, interaction)) => {
             record_match(state, index).await;
             recorded_replay_response(&interaction, state.timing, index)
@@ -213,6 +214,28 @@ async fn replay_request(state: &ReplayState, request: Request<Body>) -> Result<R
             ))
         }
     }
+}
+
+/// Strip provider prefixes injected by the CLI so recorded forwarded paths match.
+///
+/// `flightrec record` stores the upstream path after removing `/openai`,
+/// `/anthropic`, `/gemini`, or `/mcp`. Wrapped children send those prefixes
+/// again through the injected SDK base URLs.
+fn rewrite_proxy_prefix(incoming: &IncomingRequest) -> IncomingRequest {
+    const PREFIXES: &[&str] = &["/openai", "/anthropic", "/gemini", "/mcp"];
+    let mut rewritten = incoming.clone();
+    for prefix in PREFIXES {
+        if rewritten.path == *prefix {
+            rewritten.path = "/".to_string();
+            return rewritten;
+        }
+        let with_slash = format!("{prefix}/");
+        if let Some(rest) = rewritten.path.strip_prefix(&with_slash) {
+            rewritten.path = format!("/{rest}");
+            return rewritten;
+        }
+    }
+    rewritten
 }
 
 pub(crate) async fn incoming_from_http(request: Request<Body>) -> Result<IncomingRequest> {
