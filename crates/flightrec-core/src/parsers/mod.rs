@@ -1,7 +1,9 @@
 //! Protocol parser trait and registry for classifying recorded interactions.
 
+pub mod gemini;
 pub mod openai;
 
+pub use gemini::GeminiParser;
 pub use openai::OpenAiParser;
 
 use crate::cassette::{Provider, RecordedRequest, RecordedResponse, SemanticStep};
@@ -39,6 +41,7 @@ impl ParserRegistry {
     pub fn with_defaults() -> Self {
         let mut registry = Self::new();
         registry.register(Box::new(OpenAiParser));
+        registry.register(Box::new(GeminiParser));
         registry
     }
 
