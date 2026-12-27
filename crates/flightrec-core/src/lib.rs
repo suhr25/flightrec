@@ -1,5 +1,7 @@
 //! Core types and recording primitives for flightrec.
 
+pub mod pricing;
+
 /// Returns the crate version declared in `Cargo.toml`.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
