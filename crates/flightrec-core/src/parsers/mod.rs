@@ -1,0 +1,189 @@
+//! Protocol parser trait and registry for classifying recorded interactions.
+
+use crate::cassette::{Provider, RecordedRequest, RecordedResponse, SemanticStep};
+
+/// Classifies a recorded request and extracts a [`SemanticStep`] when possible.
+pub trait ProtocolParser: Send + Sync {
+    /// Provider this parser is responsible for.
+    fn provider(&self) -> Provider;
+
+    /// Returns true when this parser should handle `req`.
+    fn matches(&self, req: &RecordedRequest) -> bool;
+
+    /// Parse a matching request/response pair into a semantic step.
+    fn parse(&self, req: &RecordedRequest, res: &RecordedResponse) -> Option<SemanticStep>;
+}
+
+/// Ordered collection of protocol parsers.
+///
+/// [`ParserRegistry::parse`] returns the first matching parser's provider and
+/// parse result. When no parser matches, the provider is [`Provider::Unknown`].
+#[derive(Default)]
+pub struct ParserRegistry {
+    parsers: Vec<Box<dyn ProtocolParser>>,
+}
+
+impl ParserRegistry {
+    /// Create an empty registry.
+    pub fn new() -> Self {
+        Self {
+            parsers: Vec::new(),
+        }
+    }
+
+    /// Append `parser`. Earlier parsers take precedence.
+    pub fn register(&mut self, parser: Box<dyn ProtocolParser>) {
+        self.parsers.push(parser);
+    }
+
+    /// Dispatch `req`/`res` to the first matching parser.
+    pub fn parse(
+        &self,
+        req: &RecordedRequest,
+        res: &RecordedResponse,
+    ) -> (Provider, Option<SemanticStep>) {
+        for parser in &self.parsers {
+            if parser.matches(req) {
+                return (parser.provider(), parser.parse(req, res));
+            }
+        }
+        (Provider::Unknown, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cassette::{BodyPayload, McpStep};
+    use std::collections::BTreeMap;
+
+    struct PrefixParser {
+        provider: Provider,
+        prefix: &'static str,
+        step: SemanticStep,
+    }
+
+    impl ProtocolParser for PrefixParser {
+        fn provider(&self) -> Provider {
+            self.provider
+        }
+
+        fn matches(&self, req: &RecordedRequest) -> bool {
+            req.path.starts_with(self.prefix)
+        }
+
+        fn parse(&self, _req: &RecordedRequest, _res: &RecordedResponse) -> Option<SemanticStep> {
+            Some(self.step.clone())
+        }
+    }
+
+    struct SilentParser;
+
+    impl ProtocolParser for SilentParser {
+        fn provider(&self) -> Provider {
+            Provider::Gemini
+        }
+
+        fn matches(&self, req: &RecordedRequest) -> bool {
+            req.path.contains("generateContent")
+        }
+
+        fn parse(&self, _req: &RecordedRequest, _res: &RecordedResponse) -> Option<SemanticStep> {
+            None
+        }
+    }
+
+    fn request(path: &str) -> RecordedRequest {
+        RecordedRequest {
+            method: "POST".into(),
+            url: format!("https://example.test{path}"),
+            path: path.into(),
+            headers: BTreeMap::new(),
+            body: BodyPayload::Empty,
+        }
+    }
+
+    fn response() -> RecordedResponse {
+        RecordedResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: BodyPayload::Empty,
+            sse_events: None,
+        }
+    }
+
+    #[test]
+    fn registry_dispatches_to_first_matching_parser() {
+        let mut registry = ParserRegistry::new();
+        registry.register(Box::new(PrefixParser {
+            provider: Provider::OpenAi,
+            prefix: "/v1/",
+            step: SemanticStep::HttpCall {
+                description: "openai".into(),
+            },
+        }));
+        registry.register(Box::new(PrefixParser {
+            provider: Provider::Mcp,
+            prefix: "/mcp",
+            step: SemanticStep::McpCall(McpStep {
+                method: "tools/list".into(),
+                jsonrpc_id: None,
+                tool_name: None,
+                arguments: None,
+                is_error: false,
+                result_preview: None,
+            }),
+        }));
+        registry.register(Box::new(PrefixParser {
+            provider: Provider::Anthropic,
+            prefix: "/v1/",
+            step: SemanticStep::HttpCall {
+                description: "anthropic-should-not-win".into(),
+            },
+        }));
+
+        let (provider, semantic) = registry.parse(&request("/v1/chat/completions"), &response());
+        assert_eq!(provider, Provider::OpenAi);
+        assert_eq!(
+            semantic,
+            Some(SemanticStep::HttpCall {
+                description: "openai".into()
+            })
+        );
+
+        let (provider, semantic) = registry.parse(&request("/mcp"), &response());
+        assert_eq!(provider, Provider::Mcp);
+        match semantic {
+            Some(SemanticStep::McpCall(step)) => assert_eq!(step.method, "tools/list"),
+            other => panic!("expected MCP step, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unmatched_request_returns_unknown_provider() {
+        let registry = ParserRegistry::new();
+        let (provider, semantic) = registry.parse(&request("/health"), &response());
+        assert_eq!(provider, Provider::Unknown);
+        assert_eq!(semantic, None);
+    }
+
+    #[test]
+    fn matching_parser_may_return_no_semantic_step() {
+        let mut registry = ParserRegistry::new();
+        registry.register(Box::new(SilentParser));
+        let (provider, semantic) = registry.parse(
+            &request("/v1beta/models/gemini:generateContent"),
+            &response(),
+        );
+        assert_eq!(provider, Provider::Gemini);
+        assert_eq!(semantic, None);
+    }
+
+    #[test]
+    fn default_registry_is_empty() {
+        let registry = ParserRegistry::default();
+        let (provider, semantic) = registry.parse(&request("/v1/messages"), &response());
+        assert_eq!(provider, Provider::Unknown);
+        assert!(semantic.is_none());
+    }
+}
