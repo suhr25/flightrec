@@ -1,0 +1,18 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+
+# Environment
+.env
+.env.*
+
+# Recorded cassettes
+*.cassette.json
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store

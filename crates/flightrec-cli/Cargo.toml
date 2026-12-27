@@ -1,0 +1,16 @@
+[package]
+name = "flightrec-cli"
+description = "Command-line interface for the flightrec recorder and replay proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "flightrec"
+path = "src/main.rs"
+
+[dependencies]
+flightrec-core.workspace = true
+flightrec-proxy.workspace = true
