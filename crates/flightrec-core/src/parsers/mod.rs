@@ -1,5 +1,9 @@
 //! Protocol parser trait and registry for classifying recorded interactions.
 
+pub mod mcp;
+
+pub use mcp::McpParser;
+
 use crate::cassette::{Provider, RecordedRequest, RecordedResponse, SemanticStep};
 
 /// Classifies a recorded request and extracts a [`SemanticStep`] when possible.
