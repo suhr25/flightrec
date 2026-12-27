@@ -1,17 +1,18 @@
 //! Terminal, Markdown, and JSON formatters for cassette inspection and trajectory diffs.
 //!
 //! [`format_cassette`] renders a recorded session as a human-readable timeline,
-//! a Markdown report, or a pretty-printed inspection payload. [`format_diff`]
-//! renders a [`TrajectoryDiff`] for local review, GitHub pull request comments,
-//! or machine consumption.
+//! a Markdown report, or a pretty-printed inspection payload. [`format_step`]
+//! renders one recorded interaction in detail. [`format_diff`] renders a
+//! [`TrajectoryDiff`] for local review, GitHub pull request comments, or
+//! machine consumption.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cassette::{Cassette, Interaction, SemanticStep};
+use crate::cassette::{BodyPayload, Cassette, Interaction, SemanticStep};
 use crate::diff::{RegressionSeverity, StepChangeKind, StepDiff, TrajectoryDiff};
 use crate::error::{FlightrecError, Result};
 use crate::pricing::{PricingCatalog, TokenUsage};
@@ -72,6 +73,8 @@ pub struct FormatOptions {
     pub verbose: bool,
     /// Maximum characters retained when truncating previews.
     pub max_preview_chars: usize,
+    /// Include truncated request and response body previews.
+    pub show_bodies: bool,
 }
 
 impl Default for FormatOptions {
@@ -80,6 +83,7 @@ impl Default for FormatOptions {
             color: false,
             verbose: false,
             max_preview_chars: DEFAULT_MAX_PREVIEW_CHARS,
+            show_bodies: false,
         }
     }
 }
@@ -95,6 +99,32 @@ pub fn format_cassette(
         OutputFormat::Terminal => Ok(render_cassette_terminal(&inspection, options)),
         OutputFormat::Markdown => Ok(render_cassette_markdown(&inspection, options)),
         OutputFormat::Json => Ok(serde_json::to_string_pretty(&inspection)?),
+    }
+}
+
+/// Format one cassette interaction in detail.
+///
+/// `index` is the zero-based position in [`Cassette::interactions`]. The
+/// rendered view always includes request and response headers, truncated body
+/// previews, the semantic step, and estimated cost.
+pub fn format_step(
+    cassette: &Cassette,
+    index: usize,
+    format: OutputFormat,
+    options: &FormatOptions,
+) -> Result<String> {
+    let interaction = cassette.interactions.get(index).ok_or_else(|| {
+        FlightrecError::invalid_config(format!(
+            "step {index} is out of range; cassette '{}' has {} step(s)",
+            cassette.metadata.name,
+            cassette.interactions.len()
+        ))
+    })?;
+    let detail = StepDetailInspection::from_interaction(cassette, interaction, options);
+    match format {
+        OutputFormat::Terminal => Ok(render_step_terminal(&detail, options)),
+        OutputFormat::Markdown => Ok(render_step_markdown(&detail)),
+        OutputFormat::Json => Ok(serde_json::to_string_pretty(&detail)?),
     }
 }
 
@@ -150,6 +180,10 @@ struct CassetteStepInspection {
     preview: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     finish_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_body_preview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_body_preview: Option<String>,
     error: bool,
 }
 
@@ -292,7 +326,82 @@ fn inspect_step(
         method: interaction.request.method.clone(),
         preview: options.verbose.then_some(preview).flatten(),
         finish_reason: options.verbose.then_some(finish_reason).flatten(),
+        request_body_preview: options
+            .show_bodies
+            .then(|| body_preview(&interaction.request.body, None, options.max_preview_chars)),
+        response_body_preview: options.show_bodies.then(|| {
+            body_preview(
+                &interaction.response.body,
+                interaction.response.sse_events.as_deref(),
+                options.max_preview_chars,
+            )
+        }),
         error: semantic_error || interaction.response.status >= 400,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct StepDetailInspection {
+    cassette: String,
+    index: usize,
+    id: String,
+    protocol: String,
+    method: String,
+    url: String,
+    path: String,
+    status: u16,
+    latency_ms: u64,
+    offset_ms: u64,
+    timestamp: String,
+    request_headers: BTreeMap<String, String>,
+    response_headers: BTreeMap<String, String>,
+    request_body_preview: String,
+    response_body_preview: String,
+    semantic: Option<SemanticStep>,
+    model_or_method: String,
+    tokens: Option<u64>,
+    cost_usd: Option<f64>,
+    error: bool,
+}
+
+impl StepDetailInspection {
+    fn from_interaction(
+        cassette: &Cassette,
+        interaction: &Interaction,
+        options: &FormatOptions,
+    ) -> Self {
+        let pricing = PricingCatalog::new();
+        let summary = inspect_step(interaction, &pricing, options);
+        Self {
+            cassette: cassette.metadata.name.clone(),
+            index: interaction.index,
+            id: interaction.id.clone(),
+            protocol: interaction.provider.to_string(),
+            method: interaction.request.method.clone(),
+            url: interaction.request.url.clone(),
+            path: interaction.request.path.clone(),
+            status: interaction.response.status,
+            latency_ms: interaction.duration_ms,
+            offset_ms: interaction.offset_ms,
+            timestamp: interaction.timestamp.to_rfc3339(),
+            request_headers: interaction.request.headers.clone(),
+            response_headers: interaction.response.headers.clone(),
+            request_body_preview: body_preview(
+                &interaction.request.body,
+                None,
+                options.max_preview_chars,
+            ),
+            response_body_preview: body_preview(
+                &interaction.response.body,
+                interaction.response.sse_events.as_deref(),
+                options.max_preview_chars,
+            ),
+            semantic: interaction.semantic.clone(),
+            model_or_method: summary.model_or_method,
+            tokens: summary.tokens,
+            cost_usd: summary.cost_usd,
+            error: summary.error,
+        }
     }
 }
 
@@ -416,6 +525,20 @@ fn render_cassette_terminal(inspection: &CassetteInspection, options: &FormatOpt
         }
     }
 
+    if options.show_bodies {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "{}", paint(options.color, ANSI_BOLD, "Bodies"));
+        for step in &inspection.steps {
+            let _ = writeln!(out, "  [{}] {} {}", step.index, step.method, step.path);
+            if let Some(preview) = &step.request_body_preview {
+                let _ = writeln!(out, "      request:  {preview}");
+            }
+            if let Some(preview) = &step.response_body_preview {
+                let _ = writeln!(out, "      response: {preview}");
+            }
+        }
+    }
+
     out
 }
 
@@ -492,8 +615,274 @@ fn render_cassette_markdown(inspection: &CassetteInspection, options: &FormatOpt
                 );
             }
         }
+        if options.show_bodies {
+            if let Some(preview) = &step.request_body_preview {
+                let _ = writeln!(
+                    out,
+                    "|  |  |  |  | request body | {} |  |  |",
+                    escape_md(preview)
+                );
+            }
+            if let Some(preview) = &step.response_body_preview {
+                let _ = writeln!(
+                    out,
+                    "|  |  |  |  | response body | {} |  |  |",
+                    escape_md(preview)
+                );
+            }
+        }
     }
     out
+}
+
+fn render_step_terminal(detail: &StepDetailInspection, options: &FormatOptions) -> String {
+    let mut out = String::new();
+    let title = paint(options.color, ANSI_BOLD, "Step");
+    let _ = writeln!(
+        out,
+        "{title}  {}  [{}] {} {}",
+        detail.cassette, detail.index, detail.method, detail.path
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        paint(
+            options.color,
+            ANSI_DIM,
+            "------------------------------------------------------------"
+        )
+    );
+    write_kv(&mut out, options, "Protocol", &detail.protocol);
+    write_kv(&mut out, options, "Status", &detail.status.to_string());
+    write_kv(
+        &mut out,
+        options,
+        "Latency",
+        &format!("{} ms", detail.latency_ms),
+    );
+    write_kv(&mut out, options, "Model/Method", &detail.model_or_method);
+    write_kv(
+        &mut out,
+        options,
+        "Tokens",
+        &format_optional_u64(detail.tokens),
+    );
+    write_kv(&mut out, options, "Cost USD", &format_cost(detail.cost_usd));
+    write_kv(&mut out, options, "URL", &detail.url);
+    write_kv(&mut out, options, "Timestamp", &detail.timestamp);
+
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "{}",
+        paint(options.color, ANSI_BOLD, "Request headers")
+    );
+    write_headers(&mut out, &detail.request_headers);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "{}", paint(options.color, ANSI_BOLD, "Request body"));
+    let _ = writeln!(out, "  {}", detail.request_body_preview);
+
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "{}",
+        paint(options.color, ANSI_BOLD, "Response headers")
+    );
+    write_headers(&mut out, &detail.response_headers);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "{}", paint(options.color, ANSI_BOLD, "Response body"));
+    let _ = writeln!(out, "  {}", detail.response_body_preview);
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "{}", paint(options.color, ANSI_BOLD, "Semantic step"));
+    write_semantic_terminal(&mut out, detail.semantic.as_ref(), options);
+    out
+}
+
+fn render_step_markdown(detail: &StepDetailInspection) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "# Step {}: {}",
+        detail.index,
+        escape_md(&detail.cassette)
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "| Field | Value |");
+    let _ = writeln!(out, "| --- | --- |");
+    let _ = writeln!(out, "| Protocol | {} |", escape_md(&detail.protocol));
+    let _ = writeln!(
+        out,
+        "| Request | `{}` {} |",
+        escape_md(&detail.method),
+        escape_md(&detail.path)
+    );
+    let _ = writeln!(out, "| Status | {} |", detail.status);
+    let _ = writeln!(out, "| Latency | {} ms |", detail.latency_ms);
+    let _ = writeln!(
+        out,
+        "| Model / method | {} |",
+        escape_md(&detail.model_or_method)
+    );
+    let _ = writeln!(out, "| Tokens | {} |", format_optional_u64(detail.tokens));
+    let _ = writeln!(out, "| Cost USD | {} |", format_cost(detail.cost_usd));
+    let _ = writeln!(out, "| URL | `{}` |", escape_md(&detail.url));
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Request headers");
+    let _ = writeln!(out);
+    write_headers_markdown(&mut out, &detail.request_headers);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Request body");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out, "{}", detail.request_body_preview);
+    let _ = writeln!(out, "```");
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Response headers");
+    let _ = writeln!(out);
+    write_headers_markdown(&mut out, &detail.response_headers);
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Response body");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out, "{}", detail.response_body_preview);
+    let _ = writeln!(out, "```");
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Semantic step");
+    let _ = writeln!(out);
+    match &detail.semantic {
+        Some(semantic) => {
+            let rendered = serde_json::to_string_pretty(semantic).unwrap_or_else(|_| "{}".into());
+            let _ = writeln!(out, "```json");
+            let _ = writeln!(out, "{rendered}");
+            let _ = writeln!(out, "```");
+        }
+        None => {
+            let _ = writeln!(out, "_No semantic step._");
+        }
+    }
+    out
+}
+
+fn write_headers(out: &mut String, headers: &BTreeMap<String, String>) {
+    if headers.is_empty() {
+        let _ = writeln!(out, "  (none)");
+        return;
+    }
+    for (name, value) in headers {
+        let _ = writeln!(out, "  {name}: {value}");
+    }
+}
+
+fn write_headers_markdown(out: &mut String, headers: &BTreeMap<String, String>) {
+    if headers.is_empty() {
+        let _ = writeln!(out, "_None._");
+        return;
+    }
+    let _ = writeln!(out, "| Header | Value |");
+    let _ = writeln!(out, "| --- | --- |");
+    for (name, value) in headers {
+        let _ = writeln!(out, "| `{}` | {} |", escape_md(name), escape_md(value));
+    }
+}
+
+fn write_semantic_terminal(
+    out: &mut String,
+    semantic: Option<&SemanticStep>,
+    options: &FormatOptions,
+) {
+    match semantic {
+        Some(SemanticStep::LlmCall(step)) => {
+            let _ = writeln!(out, "  type: llm_call");
+            let _ = writeln!(out, "  model: {}", step.model);
+            let _ = writeln!(out, "  messages: {}", step.messages_count);
+            if let Some(prompt) = &step.system_prompt {
+                let _ = writeln!(
+                    out,
+                    "  system: {}",
+                    truncate_preview(prompt, options.max_preview_chars)
+                );
+            }
+            if !step.tool_calls.is_empty() {
+                let names: Vec<String> = step
+                    .tool_calls
+                    .iter()
+                    .map(|call| call.name.clone())
+                    .collect();
+                let _ = writeln!(out, "  tools: {}", names.join(", "));
+            }
+            if let Some(reason) = &step.finish_reason {
+                let _ = writeln!(out, "  finish: {reason}");
+            }
+            if let Some(text) = &step.output_text {
+                let _ = writeln!(
+                    out,
+                    "  output: {}",
+                    truncate_preview(text, options.max_preview_chars)
+                );
+            }
+            let _ = writeln!(out, "  streaming: {}", step.streaming);
+        }
+        Some(SemanticStep::McpCall(step)) => {
+            let _ = writeln!(out, "  type: mcp_call");
+            let _ = writeln!(out, "  method: {}", step.method);
+            if let Some(name) = &step.tool_name {
+                let _ = writeln!(out, "  tool: {name}");
+            }
+            let _ = writeln!(out, "  error: {}", step.is_error);
+            if let Some(preview) = &step.result_preview {
+                let _ = writeln!(
+                    out,
+                    "  result: {}",
+                    truncate_preview(preview, options.max_preview_chars)
+                );
+            }
+        }
+        Some(SemanticStep::HttpCall { description }) => {
+            let _ = writeln!(out, "  type: http_call");
+            let _ = writeln!(
+                out,
+                "  description: {}",
+                truncate_preview(description, options.max_preview_chars)
+            );
+        }
+        None => {
+            let _ = writeln!(out, "  (none)");
+        }
+    }
+}
+
+fn body_preview(
+    body: &BodyPayload,
+    sse_events: Option<&[crate::cassette::SseChunk]>,
+    max_chars: usize,
+) -> String {
+    let text = match body {
+        BodyPayload::Empty => sse_preview(sse_events).unwrap_or_else(|| "(empty)".into()),
+        BodyPayload::Json(value) => {
+            serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
+        }
+        BodyPayload::Text(text) => text.clone(),
+        BodyPayload::Base64(encoded) => format!("base64:{encoded}"),
+    };
+    truncate_preview(&text, max_chars)
+}
+
+fn sse_preview(sse_events: Option<&[crate::cassette::SseChunk]>) -> Option<String> {
+    let events = sse_events?;
+    if events.is_empty() {
+        return None;
+    }
+    Some(
+        events
+            .iter()
+            .map(|event| event.data.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 fn render_diff_terminal(diff: &TrajectoryDiff, options: &FormatOptions) -> String {
@@ -1143,6 +1532,7 @@ mod tests {
             color: false,
             verbose: false,
             max_preview_chars: 80,
+            show_bodies: false,
         }
     }
 
@@ -1151,6 +1541,7 @@ mod tests {
             color: true,
             verbose: false,
             max_preview_chars: 80,
+            show_bodies: false,
         }
     }
 
@@ -1159,6 +1550,16 @@ mod tests {
             color: false,
             verbose: true,
             max_preview_chars: 12,
+            show_bodies: false,
+        }
+    }
+
+    fn bodies_options() -> FormatOptions {
+        FormatOptions {
+            color: false,
+            verbose: false,
+            max_preview_chars: 80,
+            show_bodies: true,
         }
     }
 
@@ -1193,6 +1594,7 @@ mod tests {
         assert!(!options.color);
         assert!(!options.verbose);
         assert_eq!(options.max_preview_chars, 80);
+        assert!(!options.show_bodies);
     }
 
     #[test]
@@ -1300,6 +1702,83 @@ mod tests {
         assert!(rendered.contains("/v1/chat/completions"));
         assert!(rendered.contains("preview:"));
         assert!(rendered.contains("lookup comp…") || rendered.contains("lookup complete"));
+    }
+
+    #[test]
+    fn format_cassette_show_bodies_includes_previews() {
+        let mut cassette = sample_cassette();
+        cassette.interactions[0].request.body =
+            BodyPayload::Json(json!({"model": "gpt-4o", "messages": [{"role": "user"}]}));
+        cassette.interactions[0].response.body = BodyPayload::Text("lookup complete".into());
+        let rendered =
+            format_cassette(&cassette, OutputFormat::Terminal, &bodies_options()).unwrap();
+        assert!(rendered.contains("Bodies"));
+        assert!(rendered.contains("request:"));
+        assert!(rendered.contains("gpt-4o"));
+        assert!(rendered.contains("response:"));
+        assert!(rendered.contains("lookup complete"));
+
+        let json = format_cassette(&cassette, OutputFormat::Json, &bodies_options()).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert!(value["steps"][0]["request_body_preview"]
+            .as_str()
+            .unwrap()
+            .contains("gpt-4o"));
+        assert_eq!(
+            value["steps"][0]["response_body_preview"],
+            "lookup complete"
+        );
+    }
+
+    #[test]
+    fn format_step_includes_headers_bodies_semantic_and_cost() {
+        let mut cassette = sample_cassette();
+        cassette.interactions[0].request.headers =
+            BTreeMap::from([("content-type".into(), "application/json".into())]);
+        cassette.interactions[0].request.body = BodyPayload::Json(json!({"model": "gpt-4o"}));
+        cassette.interactions[0].response.body = BodyPayload::Json(json!({"ok": true}));
+
+        let terminal = format_step(&cassette, 0, OutputFormat::Terminal, &plain_options()).unwrap();
+        assert!(terminal.contains("Step"));
+        assert!(terminal.contains("Request headers"));
+        assert!(terminal.contains("content-type: application/json"));
+        assert!(terminal.contains("Request body"));
+        assert!(terminal.contains("gpt-4o"));
+        assert!(terminal.contains("Response headers"));
+        assert!(terminal.contains("Semantic step"));
+        assert!(terminal.contains("llm_call"));
+        assert!(terminal.contains("Cost USD"));
+        assert!(terminal.contains("0.001200"));
+
+        let markdown = format_step(&cassette, 0, OutputFormat::Markdown, &plain_options()).unwrap();
+        assert!(markdown.contains("# Step 0: demo-run"));
+        assert!(markdown.contains("## Request headers"));
+        assert!(markdown.contains("## Semantic step"));
+        assert!(markdown.contains("0.001200"));
+
+        let json = format_step(&cassette, 0, OutputFormat::Json, &plain_options()).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["index"], 0);
+        assert_eq!(value["request_headers"]["content-type"], "application/json");
+        assert!(value["request_body_preview"]
+            .as_str()
+            .unwrap()
+            .contains("gpt-4o"));
+        assert_eq!(value["semantic"]["type"], "llm_call");
+        assert_eq!(value["cost_usd"], 0.0012);
+    }
+
+    #[test]
+    fn format_step_out_of_range_is_an_error() {
+        let err = format_step(
+            &sample_cassette(),
+            99,
+            OutputFormat::Terminal,
+            &plain_options(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("step 99 is out of range"));
+        assert!(err.to_string().contains("2 step(s)"));
     }
 
     #[test]

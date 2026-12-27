@@ -12,5 +12,11 @@ name = "flightrec"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
 flightrec-core.workspace = true
 flightrec-proxy.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
