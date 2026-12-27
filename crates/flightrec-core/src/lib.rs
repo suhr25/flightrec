@@ -6,6 +6,7 @@
 
 pub mod error;
 pub mod pricing;
+pub mod redact;
 
 pub use error::{FlightrecError, Result};
 
